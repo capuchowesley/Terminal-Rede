@@ -20,10 +20,10 @@ jobs:
           java-version: "17"
       - name: Preparar assinatura (se houver segredos)
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            printf %s "$KEYSTORE_BASE64" | tr -d " \t\r\n" | base64 -d -i > release.jks
+          if [ -n "$KEYSTORE_PASSWORD" ] && [ -f release.jks.enc ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -in release.jks.enc -out release.jks -pass pass:"$KEYSTORE_PASSWORD"
             echo "SIGNING_READY=true" >> "$GITHUB_ENV"
           fi
       - name: Compilar APK e AAB

@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Terminal Rede</title>
+<style>
+  :root{--bg:#0b0f0c;--fg:#33ff66;--dim:#1d9e4b;--accent:#b6ffce;--warn:#ffd93d;--err:#ff5d5d}
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;background:var(--bg);color:var(--fg);
+    font-family:ui-monospace,Menlo,Consolas,"Courier New",monospace}
+  body{display:flex;flex-direction:column}
+  #top{padding:10px 14px 6px;border-bottom:1px solid var(--dim);
+    display:flex;justify-content:space-between;align-items:center;gap:8px}
+  #top b{font-size:17px;letter-spacing:1px}
+  #top span{font-size:12px;color:var(--dim)}
+  #out{flex:1;overflow-y:auto;padding:12px 14px;font-size:14.5px;line-height:1.5;
+    white-space:pre-wrap;word-break:break-word}
+  #out .cmd{color:var(--accent);font-weight:bold}
+  #out .dim{color:var(--dim)}
+  #out .warn{color:var(--warn)}
+  #out .err{color:var(--err)}
+  #out .bar{letter-spacing:1px}
+  #chips{display:flex;gap:7px;padding:8px 10px;overflow-x:auto;
+    border-top:1px solid var(--dim)}
+  #chips button{flex:0 0 auto;background:transparent;color:var(--fg);
+    border:1.5px solid var(--dim);border-radius:999px;padding:7px 14px;
+    font-family:inherit;font-size:13.5px}
+  #chips button:active{background:var(--dim);color:var(--bg)}
+  #line{display:flex;align-items:center;gap:8px;padding:10px 12px;
+    border-top:1px solid var(--dim)}
+  #prompt{color:var(--accent);font-weight:bold;font-size:15px}
+  #input{flex:1;background:transparent;border:none;outline:none;color:var(--fg);
+    font-family:inherit;font-size:16px;caret-color:var(--fg)}
+  #send{background:var(--dim);color:var(--bg);border:none;border-radius:10px;
+    padding:10px 18px;font-family:inherit;font-size:15px;font-weight:bold}
+</style>
+</head>
+<body>
+<div id="top"><b>TERMINAL REDE</b><span id="netstat">rede: …</span></div>
+<div id="out"></div>
+<div id="chips"></div>
+<div id="line">
+  <span id="prompt">rede@phone:~$</span>
+  <input id="input" type="text" autocomplete="off" autocapitalize="none"
+         autocorrect="off" spellcheck="false" placeholder="digite help">
+  <button id="send">↵</button>
+</div>
+<script>
+(function(){
+'use strict';
+var out=document.getElementById('out'),
+    input=document.getElementById('input'),
+    netstat=document.getElementById('netstat');
+var history=[],histIdx=-1,busy=false;
+
+var THEMES={
+  verde:{bg:'#0b0f0c',fg:'#33ff66',dim:'#1d9e4b',accent:'#b6ffce'},
+  ambar:{bg:'#140d02',fg:'#ffb000',dim:'#a87400',accent:'#ffe1a0'},
+  azul:{bg:'#020a18',fg:'#4cc9f0',dim:'#2a7ba8',accent:'#caf0f8'},
+  rosa:{bg:'#160510',fg:'#ff70a6',dim:'#b34a76',accent:'#ffd6e7'},
+  branco:{bg:'#000000',fg:'#f1fa8c',dim:'#8a9455',accent:'#ffffff'},
+  roxo:{bg:'#0e0518',fg:'#c77dff',dim:'#7b4bb5',accent:'#ecd6ff'}
+};
+function applyTheme(name){
+  var t=THEMES[name];if(!t)return false;
+  var r=document.documentElement.style;
+  r.setProperty('--bg',t.bg);r.setProperty('--fg',t.fg);
+  r.setProperty('--dim',t.dim);r.setProperty('--accent',t.accent);
+  try{localStorage.setItem('tr_theme',name);}catch(e){}
+  return true;
+}
+try{applyTheme(localStorage.getItem('tr_theme')||'verde');}catch(e){}
+
+function print(text,cls){
+  var div=document.createElement('div');
+  if(cls)div.className=cls;
+  div.textContent=text;
+  out.appendChild(div);
+  out.scrollTop=out.scrollHeight;
+  return div;
+}
+function bar(pct){
+  var n=Math.round(Math.max(0,Math.min(100,pct))/5),s='';
+  for(var i=0;i<20;i++)s+=i<n?'█':'░';
+  return s;
+}
+function signalPct(dbm){return Math.max(0,Math.min(100,2*(dbm+100)));}
+function esc(s){return String(s==null?'':s);}
+
+var pending={};
+window.__netCb=function(name,data){
+  if(pending[name]){var fn=pending[name];delete pending[name];fn(data);}
+};
+function nativeCall(name,fn){
+  pending[name]=fn;
+  setTimeout(function(){
+    if(pending[name]){delete pending[name];
+      print('tempo esgotado esperando resposta do aparelho.','err');busy=false;}
+  },45000);
+}
+function hasNative(){return !!window.NetNative;}
+
+function wifiInfo(){
+  if(!hasNative())return null;
+  try{return JSON.parse(window.NetNative.wifiInfo());}catch(e){return null;}
+}
+function refreshStat(){
+  var w=wifiInfo();
+  if(w)netstat.textContent='rede: '+(w.ssid||w.transport||'?')+
+    (w.rssi?' · '+w.rssi+' dBm':'');
+}
+setInterval(refreshStat,8000);
+
+var HELP=[
+'COMANDOS DO TERMINAL REDE',
+'',
+'  wifi              rede conectada: sinal, canal, IP, gateway, DNS',
+'  scan              analisador de Wi-Fi: redes ao redor, canal e força',
+'  lanscan           scanner da rede local: aparelhos conectados',
+'  ping <host>       testa alcance e tempo de resposta',
+'  speedtest         teste de velocidade (download e latência)',
+'  dns <dominio>     resolve o domínio e mostra os IPs',
+'  dns bench         compara DNS públicos (Google, Cloudflare, Quad9)',
+'  subnet <ip>/<n>   calculadora de sub-rede (ex.: subnet 192.168.0.10/24)',
+'  ports <host>      portas comuns abertas no aparelho/servidor',
+'  ip                IPs e interfaces do aparelho',
+'  myip              seu IP público na internet',
+'  theme <nome>      verde, ambar, azul, rosa, branco, roxo',
+'  clear             limpa a tela',
+'  about             sobre o aplicativo',
+'',
+'Dica: toque nos botões abaixo para rodar sem digitar.'
+].join('\n');
+
+function cmdWifi(){
+  if(hasNative())window.NetNative.requestLocation();
+  var w=wifiInfo();
+  if(!w){print('sem acesso nativo ao Wi-Fi neste aparelho.','err');return;}
+  if(w.error)print('aviso: '+w.error,'warn');
+  print('transporte .....: '+esc(w.transport));
+  print('Wi-Fi ligado ...: '+(w.enabled?'sim':'não'));
+  if(w.ssid){
+    print('rede (SSID) ....: '+w.ssid);
+    print('ponto (BSSID) ..: '+esc(w.bssid));
+    var pct=signalPct(w.rssi||-100);
+    print('sinal ..........: '+w.rssi+' dBm  '+bar(pct)+' '+pct+'%','bar');
+    print('frequência .....: '+w.frequency+' MHz ('+
+      (w.frequency>4000?'5 GHz':'2,4 GHz')+')');
+    print('velocidade link : '+w.linkSpeed+' Mbps');
+  }else{
+    print('nenhuma rede Wi-Fi conectada (ou permissão de localização pendente).','warn');
+  }
+  print('IP do aparelho .: '+esc(w.ip));
+  print('gateway ........: '+esc(w.gateway));
+  print('DNS ............: '+esc(w.dns));
+  refreshStat();
+}
+
+function cmdScan(){
+  if(!hasNative()){print('scanner indisponível aqui.','err');return;}
+  window.NetNative.requestLocation();
+  print('procurando redes Wi-Fi ao redor…','dim');
+  busy=true;
+  nativeCall('scan',function(data){
+    busy=false;
+    if(data.error){print('erro: '+data.error,'err');return;}
+    var nets=data.networks||[];
+    if(!nets.length){
+      print('nenhuma rede encontrada. O Android exige permissão de '+
+        'localização para listar Wi-Fi — aceite e tente de novo.','warn');
+      return;
+    }
+    if(data.cached)
+      print('(resultado da última busca — o Android limita scans seguidos)','dim');
+    print(nets.length+' rede(s) encontrada(s), da mais forte para a mais fraca:');
+    var channels={};
+    nets.forEach(function(n){
+      var pct=signalPct(n.level);
+      print('  '+bar(pct).slice(0,10)+' '+n.level+' dBm  ch '+n.channel+
+        '  '+(n.frequency>4000?'5G ':'2.4G')+'  '+n.security+'  '+n.ssid);
+      if(n.frequency<4000)channels[n.channel]=(channels[n.channel]||0)+1;
+    });
+    var best=null,bestCount=999;
+    [1,6,11].forEach(function(ch){
+      var c=channels[ch]||0;
+      if(c<bestCount){bestCount=c;best=ch;}
+    });
+    print('canal 2,4 GHz mais livre: '+best+' ('+bestCount+
+      ' rede(s) nele) — bom canal para o seu roteador.','warn');
+  });
+  window.NetNative.scanWifi();
+}
+
+function cmdLan(){
+  if(!hasNative()){print('scanner indisponível aqui.','err');return;}
+  var w=wifiInfo();
+  var ip=w&&w.ip?w.ip:'';
+  var parts=ip.split('.');
+  if(parts.length!==4||ip==='0.0.0.0'){
+    print('conecte no Wi-Fi primeiro para varrer a rede local.','warn');return;
+  }
+  var prefix=parts.slice(0,3).join('.');
+  print('varrendo '+prefix+'.1–254 … (pode levar alguns segundos)','dim');
+  busy=true;
+  nativeCall('lan',function(data){
+    busy=false;
+    if(data.error){print('erro: '+data.error,'err');return;}
+    var devs=data.devices||[];
+    devs.sort(function(a,b){
+      return parseInt(a.ip.split('.')[3],10)-parseInt(b.ip.split('.')[3],10);
+    });
+    if(!devs.length){print('nenhum aparelho respondeu.','warn');return;}
+    print(devs.length+' aparelho(s) na rede local:');
+    devs.forEach(function(d){
+      var tag=d.ip===ip?'  ← este aparelho':
+        (w&&d.ip===w.gateway?'  ← roteador/gateway':'');
+      print('  '+d.ip+'  '+d.ms+' ms'+(d.name?'  '+d.name:'')+tag);
+    });
+    print('dica: ports <ip> mostra serviços abertos num aparelho.','dim');
+  });
+  window.NetNative.lanScan(prefix);
+}
+
+function cmdPing(host){
+  if(!host){print('uso: ping <host>   ex.: ping 8.8.8.8','warn');return;}
+  if(!hasNative()){print('ping indisponível aqui.','err');return;}
+  print('ping '+host+' …','dim');
+  busy=true;
+  nativeCall('ping',function(data){
+    busy=false;
+    if(data.error){print('erro: '+data.error,'err');return;}
+    var times=data.times||[],ok=times.filter(function(t){return t>=0;});
+    print('host '+data.host+(data.ip?' ('+data.ip+')':''));
+    times.forEach(function(t,i){
+      print('  resposta '+(i+1)+': '+(t>=0?t+' ms':'sem resposta'));
+    });
+    if(ok.length){
+      var avg=ok.reduce(function(a,b){return a+b;},0)/ok.length;
+      print('média '+Math.round(avg)+' ms · mínimo '+Math.min.apply(null,ok)+
+        ' ms · máximo '+Math.max.apply(null,ok)+' ms · perda '+
+        Math.round((times.length-ok.length)/times.length*100)+'%');
+    }else print('host não respondeu (pode bloquear ping).','warn');
+  });
+  window.NetNative.ping(host,4);
+}
+
+function cmdDns(arg){
+  if(!arg){print('uso: dns <dominio>  ou  dns bench','warn');return;}
+  if(arg==='bench'){cmdDnsBench();return;}
+  if(!hasNative()){print('DNS indisponível aqui.','err');return;}
+  print('resolvendo '+arg+' …','dim');
+  busy=true;
+  nativeCall('dns',function(data){
+    busy=false;
+    if(data.error){print(data.error,'err');return;}
+    print(data.host+' resolveu em '+data.ms+' ms:');
+    (data.addresses||[]).forEach(function(a){print('  '+a);});
+  });
+  window.NetNative.dnsLookup(arg);
+}
+
+function cmdDnsBench(){
+  var servers=[
+    {name:'Cloudflare',url:'https://cloudflare-dns.com/dns-query?name=example.com&type=A'},
+    {name:'Google',url:'https://dns.google/resolve?name=example.com&type=A'},
+    {name:'Quad9',url:'https://dns.quad9.net:5053/dns-query?name=example.com&type=A'}
+  ];
+  print('comparando DNS públicos (consulta via HTTPS)…','dim');
+  busy=true;
+  var results=[],done=0;
+  servers.forEach(function(s){
+    var t0=performance.now();
+    fetch(s.url,{headers:{'Accept':'application/dns-json'}})
+      .then(function(r){return r.json();})
+      .then(function(){
+        results.push({name:s.name,ms:Math.round(performance.now()-t0)});
+      })
+      .catch(function(){results.push({name:s.name,ms:-1});})
+      .then(function(){
+        done++;
+        if(done===servers.length){
+          busy=false;
+          results.sort(function(a,b){
+            return (a.ms<0?9999:a.ms)-(b.ms<0?9999:b.ms);
+          });
+          results.forEach(function(r){
+            print('  '+r.name+': '+(r.ms>=0?r.ms+' ms':'sem resposta'));
+          });
+          var best=results.filter(function(r){return r.ms>=0;})[0];
+          if(best)print('mais rápido agora: '+best.name+
+            ' — vale testar esse DNS no roteador.','warn');
+        }
+      });
+  });
+}
+
+function cmdSpeed(){
+  print('medindo latência e download (Cloudflare)…','dim');
+  busy=true;
+  var lat=[];
+  function pingOnce(n){
+    var t0=performance.now();
+    return fetch('https://speed.cloudflare.com/__down?bytes=0&n='+n,
+        {cache:'no-store'})
+      .then(function(){lat.push(performance.now()-t0);})
+      .catch(function(){});
+  }
+  var chain=Promise.resolve();
+  for(var i=0;i<4;i++)(function(n){
+    chain=chain.then(function(){return pingOnce(n);});
+  })(i);
+  chain.then(function(){
+    if(lat.length){
+      lat.sort(function(a,b){return a-b;});
+      print('latência: '+Math.round(lat[0])+' ms (melhor de '+lat.length+')');
+    }
+    var bytes=10000000,t0=performance.now();
+    return fetch('https://speed.cloudflare.com/__down?bytes='+bytes,
+        {cache:'no-store'})
+      .then(function(r){return r.arrayBuffer();})
+      .then(function(buf){
+        var sec=(performance.now()-t0)/1000;
+        var mbps=(buf.byteLength*8/sec/1000000);
+        print('download: '+mbps.toFixed(1)+' Mbps ('+
+          (buf.byteLength/1000000).toFixed(0)+' MB em '+sec.toFixed(1)+' s)');
+        print(bar(Math.min(100,mbps)),'bar');
+        busy=false;
+      });
+  }).catch(function(e){
+    busy=false;
+    print('teste falhou: '+(e&&e.message?e.message:e),'err');
+  });
+}
+
+function ipToInt(ip){
+  var p=ip.split('.');
+  if(p.length!==4)return null;
+  var n=0;
+  for(var i=0;i<4;i++){
+    var v=parseInt(p[i],10);
+    if(isNaN(v)||v<0||v>255)return null;
+    n=n*256+v;
+  }
+  return n;
+}
+function intToIp(n){
+  return [Math.floor(n/16777216)%256,Math.floor(n/65536)%256,
+          Math.floor(n/256)%256,n%256].join('.');
+}
+function cmdSubnet(arg){
+  if(!arg){print('uso: subnet <ip>/<prefixo>   ex.: subnet 192.168.0.10/24','warn');return;}
+  var parts=arg.split('/');
+  var ip=ipToInt(parts[0]);
+  var prefix=parseInt(parts[1],10);
+  if(ip===null||isNaN(prefix)||prefix<0||prefix>32){
+    print('formato inválido. ex.: subnet 192.168.0.10/24','err');return;
+  }
+  var hostBits=32-prefix;
+  var mask=prefix===0?0:(4294967295<<(hostBits))>>>0;
+  var network=(ip&mask)>>>0;
+  var broadcast=(network|(hostBits===32?4294967295:(Math.pow(2,hostBits)-1)))>>>0;
+  var total=Math.pow(2,hostBits);
+  var usable=prefix>=31?total:total-2;
+  print('IP .............: '+parts[0]+'/'+prefix);
+  print('máscara ........: '+intToIp(mask));
+  print('rede ...........: '+intToIp(network));
+  print('broadcast ......: '+intToIp(broadcast));
+  if(prefix<31){
+    print('primeiro host ..: '+intToIp(network+1));
+    print('último host ....: '+intToIp(broadcast-1));
+  }
+  print('endereços ......: '+total+' no total, '+usable+' utilizáveis');
+  print('classe .........: '+(parts[0].split('.')[0]<128?'A':
+    parts[0].split('.')[0]<192?'B':'C')+
+    (isPrivate(parts[0])?' · privado (rede local)':' · público'));
+}
+function isPrivate(ip){
+  var p=ip.split('.').map(Number);
+  return p[0]===10||(p[0]===172&&p[1]>=16&&p[1]<=31)||
+         (p[0]===192&&p[1]===168)||p[0]===127;
+}
+
+function cmdPorts(host){
+  if(!host){print('uso: ports <host>   ex.: ports 192.168.0.1','warn');return;}
+  if(!hasNative()){print('indisponível aqui.','err');return;}
+  var names={21:'FTP',22:'SSH',23:'Telnet',25:'SMTP',53:'DNS',80:'HTTP',
+    110:'POP3',139:'NetBIOS',143:'IMAP',443:'HTTPS',445:'SMB',554:'RTSP',
+    631:'impressora',993:'IMAPS',995:'POP3S',1723:'PPTP',3306:'MySQL',
+    3389:'RDP',5060:'SIP',8000:'HTTP-alt',8080:'HTTP-alt',8443:'HTTPS-alt',
+    9100:'impressora'};
+  print('testando portas comuns em '+host+' …','dim');
+  busy=true;
+  nativeCall('ports',function(data){
+    busy=false;
+    if(data.error){print('erro: '+data.error,'err');return;}
+    var open=data.open||[];
+    if(!open.length){print('nenhuma porta comum aberta (ou firewall ativo).');return;}
+    print('portas abertas em '+data.host+':');
+    open.forEach(function(p){print('  '+p+'  '+(names[p]||''));});
+  });
+  window.NetNative.portScan(host);
+}
+
+function cmdIp(){
+  var w=wifiInfo();
+  if(w){
+    print('IP Wi-Fi .......: '+esc(w.ip));
+    print('gateway ........: '+esc(w.gateway));
+    print('DNS ............: '+esc(w.dns));
+  }
+  if(hasNative()){
+    try{
+      var ifs=JSON.parse(window.NetNative.interfaces());
+      if(ifs.length){
+        print('interfaces ativas:');
+        ifs.forEach(function(i){print('  '+i.name+'  '+i.ip);});
+      }
+    }catch(e){}
+  }
+}
+function cmdMyIp(){
+  print('consultando IP público…','dim');
+  busy=true;
+  fetch('https://api.ipify.org?format=json')
+    .then(function(r){return r.json();})
+    .then(function(j){busy=false;print('seu IP público: '+j.ip);})
+    .catch(function(){busy=false;print('não consegui consultar (sem internet?).','err');});
+}
+
+function run(raw){
+  var line=raw.trim();
+  print('rede@phone:~$ '+line,'cmd');
+  if(!line)return;
+  history.unshift(line);histIdx=-1;
+  var parts=line.split(/\s+/);
+  var cmd=parts[0].toLowerCase(),arg=parts.slice(1).join(' ');
+  if(busy&&['clear','help'].indexOf(cmd)<0){
+    print('aguardando o teste anterior terminar…','warn');return;
+  }
+  switch(cmd){
+    case 'help':case 'ajuda':case '?':print(HELP);break;
+    case 'wifi':cmdWifi();break;
+    case 'scan':case 'analisador':cmdScan();break;
+    case 'lanscan':case 'rede':cmdLan();break;
+    case 'ping':cmdPing(arg);break;
+    case 'dns':case 'nslookup':cmdDns(arg);break;
+    case 'speedtest':case 'velocidade':cmdSpeed();break;
+    case 'subnet':case 'subrede':cmdSubnet(arg);break;
+    case 'ports':case 'portas':cmdPorts(arg);break;
+    case 'ip':case 'ifconfig':cmdIp();break;
+    case 'myip':cmdMyIp();break;
+    case 'theme':case 'tema':
+      if(applyTheme(arg.toLowerCase()))print('tema: '+arg.toLowerCase());
+      else print('temas: '+Object.keys(THEMES).join(', '),'warn');
+      break;
+    case 'clear':case 'limpar':out.innerHTML='';break;
+    case 'about':case 'sobre':
+      print('Terminal Rede v1.0.0');
+      print('Diagnóstico de rede em estilo terminal: Wi-Fi, rede local,');
+      print('velocidade, sub-rede e DNS. Sem anúncios, sem rastreadores.');
+      print('Rede só é usada quando você roda um comando de teste.');
+      break;
+    default:
+      print('comando não encontrado: '+cmd+' — digite help','err');
+  }
+}
+
+var chips=['help','wifi','scan','lanscan','speedtest','dns bench',
+           'subnet 192.168.0.10/24','ping 8.8.8.8','myip','clear'];
+var chipsEl=document.getElementById('chips');
+chips.forEach(function(c){
+  var b=document.createElement('button');
+  b.textContent=c;
+  b.addEventListener('click',function(){run(c);input.focus();});
+  chipsEl.appendChild(b);
+});
+document.getElementById('send').addEventListener('click',function(){
+  run(input.value);input.value='';input.focus();
+});
+input.addEventListener('keydown',function(e){
+  if(e.key==='Enter'){run(input.value);input.value='';}
+  else if(e.key==='ArrowUp'){
+    e.preventDefault();
+    if(histIdx<history.length-1){histIdx++;input.value=history[histIdx];}
+  }else if(e.key==='ArrowDown'){
+    e.preventDefault();
+    if(histIdx>0){histIdx--;input.value=history[histIdx];}
+    else{histIdx=-1;input.value='';}
+  }
+});
+document.body.addEventListener('click',function(e){
+  if(e.target.tagName!=='BUTTON')input.focus();
+});
+
+print('TERMINAL REDE v1.0.0 — diagnóstico de rede por comandos');
+print('Wi-Fi · rede local · velocidade · sub-rede · DNS','dim');
+print('Digite help ou toque num botão abaixo.','dim');
+print('');
+refreshStat();
+input.focus();
+})();
+</script>
+</body>
+</html>
